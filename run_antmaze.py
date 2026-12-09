@@ -137,7 +137,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset-dir", type=Path, help="Directory with the official train and val NPZ files.")
     parser.add_argument("--output", type=Path, help="Directory for logs, checkpoints and summary CSVs.")
-    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    parser.add_argument("--seeds", nargs="+", type=int, default=[0])
     parser.add_argument("--method", choices=("both", *METHODS), default="both")
     parser.add_argument("--eval-episodes", type=int, default=15, help="Episodes per goal and checkpoint.")
     parser.add_argument("--smoke", action="store_true", help="Three updates and one evaluation episode per goal.")

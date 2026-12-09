@@ -3,9 +3,9 @@
 This experiment uses the full-observation, multi-goal OGBench task
 `antmaze-giant-navigate-v0` and the upstream TRL implementation at
 [`adfec6f`](https://github.com/aoberai/trl/commit/adfec6f2493146bca268f08feaf571765534cc03).
-Each method trains once per seed through 400,000 optimizer updates. Both save
-checkpoints and evaluate all five goals at **100k, 200k and 400k**. The defaults
-are seeds 0, 1 and 2 and 15 episodes per goal, with paired environment resets.
+Each method trains once through 400,000 optimizer updates with **seed 0**.
+Both save checkpoints and evaluate all five goals at **100k, 200k and 400k**,
+with 15 episodes per goal and paired environment resets.
 The baseline uses the original `agents/trl.py`. Both methods use the same
 full state inputs, 512×3 hidden layers, batch size 1024 and TRL RPG actor.
 The shared RPG settings come from the upstream AntMaze Large recipe, adapted
@@ -29,7 +29,7 @@ downloads both files if `--dataset-dir` is omitted. With a restricted package
 network, point pip at your package mirror or wheelhouse.
 
 ```bash
-python run_antmaze.py --dataset-dir /path/to/ogbench-data --seeds 0 1 2
+python run_antmaze.py --dataset-dir /path/to/ogbench-data
 ```
 
 Run the same command with `--dry-run` to inspect the exact flags. Use
@@ -49,7 +49,7 @@ The standard experiment writes checkpoints and detailed logs under
 `exp/antmaze-giant-navigate-v0/mrl/`, plus three comparison files:
 
 - `per_seed.csv` gives success percentages for every goal, method, seed and step.
-- `summary.csv` gives mean success and standard error across seeds, including the equally weighted five-goal mean.
+- `summary.csv` gives success per goal and the equally weighted five-goal mean. The standard-error field is empty for a single seed.
 - `paired_delta.csv` gives Distributional TRL minus TRL in percentage points for matched seeds.
 
 ## What the distributional agent trains
