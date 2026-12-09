@@ -189,10 +189,15 @@ class GCDataset:
 
         final_state_idxs = self.terminal_locs[np.searchsorted(self.terminal_locs, idxs)]
 
-        if self.config.get("agent_name") in ["trl"]:
+        if self.config.get("agent_name") in ("trl", "distributional_trl"):
             assert (idxs != final_state_idxs).all() and (idxs != value_goal_idxs).all()
 
             value_middle_goal_idxs = np.random.randint(idxs, value_goal_idxs)
+            if self.config["agent_name"] == "distributional_trl":
+                # A route split uses an interior landmark whenever one exists.
+                value_middle_goal_idxs = np.minimum(
+                    np.maximum(value_middle_goal_idxs, idxs + 1), value_goal_idxs - 1
+                )
 
             batch["value_offsets"] = value_goal_idxs - idxs
             batch["value_midpoint_offsets"] = value_middle_goal_idxs - idxs

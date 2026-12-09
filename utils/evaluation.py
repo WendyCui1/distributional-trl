@@ -48,6 +48,7 @@ def evaluate(
     video_frame_skip=3,
     eval_temperature=0,
     eval_gaussian=None,
+    seed=None,
 ):
     """Evaluate the agent in the environment.
 
@@ -63,12 +64,14 @@ def evaluate(
         video_frame_skip: Number of frames to skip between renders.
         eval_temperature: Action sampling temperature.
         eval_gaussian: Standard deviation of the Gaussian noise to add to the actions.
+        seed: Optional seed for deterministic resets and policy randomness.
 
     Returns:
         A tuple containing the statistics, trajectories, and rendered videos.
     """
+    rng = np.random if seed is None else np.random.RandomState(seed)
     actor_fn = supply_rng(
-        agent.sample_actions, rng=jax.random.PRNGKey(np.random.randint(0, 2**32))
+        agent.sample_actions, rng=jax.random.PRNGKey(rng.randint(0, 2**32))
     )
     trajs = []
     stats = defaultdict(list)
@@ -78,16 +81,24 @@ def evaluate(
         traj = defaultdict(list)
         should_render = i >= num_eval_episodes
 
+        reset_kwargs = {}
         if goal_conditioned:
-            observation, info = env.reset(
-                options=dict(task_id=task_id, render_goal=should_render)
-            )
-            goal = info.get("goal")
-            goal_frame = info.get("goal_rendered")
+            reset_kwargs["options"] = dict(task_id=task_id, render_goal=should_render)
+        if seed is None:
+            observation, info = env.reset(**reset_kwargs)
         else:
-            observation, info = env.reset()
-            goal = None
-            goal_frame = None
+            reset_seed = int(rng.randint(0, 2**32))
+            # OGBench 1.2 samples reset noise from global NumPy and from the
+            # action space in addition to Gymnasium's per-environment RNG.
+            global_state = np.random.get_state()
+            try:
+                np.random.seed(reset_seed)
+                env.action_space.seed(reset_seed)
+                observation, info = env.reset(seed=reset_seed, **reset_kwargs)
+            finally:
+                np.random.set_state(global_state)
+        goal = info.get("goal") if goal_conditioned else None
+        goal_frame = info.get("goal_rendered") if goal_conditioned else None
         done = False
         step = 0
         render = []
@@ -97,7 +108,7 @@ def evaluate(
             )
             action = np.array(action)
             if eval_gaussian is not None:
-                action = np.random.normal(action, eval_gaussian)
+                action = rng.normal(action, eval_gaussian)
 
             if agent.config.get("pe_type") != "discrete":
                 action = np.clip(action, -1, 1)

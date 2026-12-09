@@ -14,6 +14,7 @@ from ml_collections import config_flags
 from agents import agents
 from envs.env_utils import make_env_and_datasets
 from utils.datasets import Dataset, GCDataset
+from utils.distributional_dataset import DistributionalTRLDataset
 from utils.evaluation import evaluate
 from utils.flax_utils import restore_agent, save_agent
 from utils.log_utils import (
@@ -27,11 +28,13 @@ from utils.log_utils import (
 FLAGS = flags.FLAGS
 
 flags.DEFINE_string("run_group", "Debug", "Run group.")
+flags.DEFINE_bool("local_logs_only", False, "Write files locally without initializing W&B.")
 flags.DEFINE_integer("seed", 0, "Random seed.")
 flags.DEFINE_string(
     "env_name", "scene-play-oraclerep-v0", "Environment (dataset) name."
 )
 flags.DEFINE_string("dataset_dir", None, "Dataset directory.")
+flags.DEFINE_string("dataset_path", None, "A single OGBench training npz with its paired val file.")
 flags.DEFINE_integer("dataset_replace_interval", 1000, "Dataset replace interval.")
 flags.DEFINE_integer("num_datasets", None, "Number of datasets to use.")
 flags.DEFINE_string("save_dir", "exp/", "Save directory.")
@@ -41,7 +44,10 @@ flags.DEFINE_integer("restore_epoch", None, "Restore epoch.")
 flags.DEFINE_integer("offline_steps", 1000000, "Number of offline steps.")
 flags.DEFINE_integer("log_interval", 10000, "Logging interval.")
 flags.DEFINE_integer("eval_interval", 250000, "Evaluation interval.")
-flags.DEFINE_integer("save_interval", 5000000, "Saving interval.")
+flags.DEFINE_integer("save_interval", 5000000, "Saving interval. Zero disables periodic saving.")
+flags.DEFINE_list("eval_steps", None, "Exact evaluation steps, overriding eval_interval.")
+flags.DEFINE_list("save_steps", None, "Exact checkpoint steps, overriding save_interval.")
+flags.DEFINE_integer("eval_seed", None, "Seed for paired evaluation resets and policy noise.")
 
 flags.DEFINE_integer("eval_episodes", 15, "Number of episodes for each task.")
 flags.DEFINE_float("eval_temperature", 0, "Actor temperature for evaluation.")
@@ -54,18 +60,23 @@ config_flags.DEFINE_config_file("agent", "agents/mrl.py", lock_config=False)
 
 def main(_):
     exp_name = get_exp_name(FLAGS.seed)
-    setup_wandb(project="mrl", group=FLAGS.run_group, name=exp_name)
+    project = "mrl"
+    if not FLAGS.local_logs_only:
+        setup_wandb(project=project, group=FLAGS.run_group, name=exp_name)
+        project = wandb.run.project
 
-    FLAGS.save_dir = os.path.join(
-        FLAGS.save_dir, wandb.run.project, FLAGS.run_group, exp_name
-    )
+    FLAGS.save_dir = os.path.join(FLAGS.save_dir, project, FLAGS.run_group, exp_name)
     os.makedirs(FLAGS.save_dir, exist_ok=True)
     flag_dict = get_flag_dict()
     with open(os.path.join(FLAGS.save_dir, "flags.json"), "w") as f:
         json.dump(flag_dict, f)
 
     config = FLAGS.agent
-    if FLAGS.dataset_dir is None:
+    if FLAGS.dataset_path is not None:
+        if FLAGS.dataset_dir is not None:
+            raise app.UsageError("Use only one of --dataset_path and --dataset_dir.")
+        datasets = [FLAGS.dataset_path]
+    elif FLAGS.dataset_dir is None:
         datasets = [None]
     else:
         datasets = [
@@ -85,6 +96,7 @@ def main(_):
 
     dataset_class_dict = {
         "GCDataset": GCDataset,
+        "DistributionalTRLDataset": DistributionalTRLDataset,
     }
     dataset_class = dataset_class_dict[config["dataset"]["dataset_class"]]
     train_dataset = dataset_class(Dataset.create(**train_dataset), config)
@@ -107,6 +119,9 @@ def main(_):
     first_time = time.time()
     last_time = time.time()
 
+    eval_steps = None if FLAGS.eval_steps is None else set(map(int, FLAGS.eval_steps))
+    save_steps = None if FLAGS.save_steps is None else set(map(int, FLAGS.save_steps))
+
     for i in tqdm.tqdm(
         range(1, FLAGS.offline_steps + 1), smoothing=0.1, dynamic_ncols=True
     ):
@@ -125,10 +140,19 @@ def main(_):
             ) / FLAGS.log_interval
             train_metrics["time/total_time"] = time.time() - first_time
             last_time = time.time()
-            wandb.log(train_metrics, step=i)
+            if FLAGS.local_logs_only:
+                train_metrics = {
+                    key: float(np.asarray(value).mean()) for key, value in train_metrics.items()
+                }
+            else:
+                wandb.log(train_metrics, step=i)
             train_logger.log(train_metrics, step=i)
 
-        if FLAGS.eval_interval != 0 and (i == 1 or i % FLAGS.eval_interval == 0):
+        should_eval = (
+            i in eval_steps if eval_steps is not None
+            else bool(FLAGS.eval_interval and (i == 1 or i % FLAGS.eval_interval == 0))
+        )
+        if should_eval:
             renders = []
             eval_metrics = {}
             overall_metrics = defaultdict(list)
@@ -152,6 +176,7 @@ def main(_):
                     video_frame_skip=FLAGS.video_frame_skip,
                     eval_temperature=FLAGS.eval_temperature,
                     eval_gaussian=FLAGS.eval_gaussian,
+                    seed=None if FLAGS.eval_seed is None else FLAGS.eval_seed + task_id,
                 )
                 renders.extend(cur_renders)
                 metric_names = [
@@ -178,10 +203,15 @@ def main(_):
                 video = get_wandb_video(renders=renders, n_cols=5)
                 eval_metrics["video"] = video
 
-            wandb.log(eval_metrics, step=i)
+            if not FLAGS.local_logs_only:
+                wandb.log(eval_metrics, step=i)
             eval_logger.log(eval_metrics, step=i)
 
-        if i % FLAGS.save_interval == 0:
+        should_save = (
+            i in save_steps if save_steps is not None
+            else bool(FLAGS.save_interval and i % FLAGS.save_interval == 0)
+        )
+        if should_save:
             save_agent(agent, FLAGS.save_dir, i)
 
         if (
